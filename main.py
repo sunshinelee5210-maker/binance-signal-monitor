@@ -7,7 +7,8 @@
 3. 按每个标的自己的阈值检查信号
 4. 把检查结果和信号打印到屏幕
 
-本程序只看行情、只输出文字，不会下单，也不需要 API Key。
+本程序只看行情，不会下单，也不需要 API Key。
+默认把结果打印到屏幕并写入信号日志；只有配置了 webhook_url 时才会发送通知。
 信号仅供观察，不构成投资建议。
 """
 
@@ -28,6 +29,14 @@ import yaml
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.yaml"
 STATE_PATH = ROOT / "state.json"
+SIGNAL_LOG_PATH = ROOT / "signals.log"
+
+# 控制台里把内部状态换成更容易看懂的中文。
+STATUS_TEXT = {
+    "idle": "空闲",
+    "monitoring": "监测中",
+    "signaled": "已发信号",
+}
 
 # 小时线一根的长度，用来判断“这一根是否已经收盘”。
 HOUR_MS = 60 * 60 * 1000
@@ -77,12 +86,16 @@ def load_config(path: Path) -> dict:
             }
         )
 
+    # 没填或只填空格时，视为不发送通知。
+    webhook_url = str(raw.get("webhook_url") or "").strip()
+
     return {
         "check_interval_seconds": int(raw.get("check_interval_seconds", 3600)),
         "lookback_days": int(raw.get("lookback_days", 30)),
         "kline_interval": str(raw.get("kline_interval", "1h")),
         "market": market,
         "base_url": base_url,
+        "webhook_url": webhook_url,
         "symbols": parsed_symbols,
     }
 
@@ -323,6 +336,7 @@ def evaluate_symbol(config: dict, item: dict, symbol_state: dict) -> tuple[dict,
         symbol_state["signaled_low"] = previous_low
         symbol_state["last_signal_time"] = now_text()
         signal = {
+            "time": symbol_state["last_signal_time"],
             "symbol": symbol,
             "current_price": current,
             "high_30d": high_30d,
@@ -335,40 +349,101 @@ def evaluate_symbol(config: dict, item: dict, symbol_state: dict) -> tuple[dict,
         }
 
     low_text = price_text(previous_low) if previous_low is not None else "尚未形成"
-    frozen_text = "已锁定" if structure["previous_low_frozen"] else "尚未锁定"
+    status_text = STATUS_TEXT.get(status, status)
+    # 普通检查只保留最需要看的几项，详细条件留到真正出信号时再展示。
     line = (
-        f"[{now_text()}] {symbol}  状态={status}  "
-        f"现价={price_text(current)}  30日高点={price_text(high_30d)}  "
-        f"回落={pct(pullback)}  阈值={pct(item['pullback_threshold'])}  "
-        f"前低={low_text}（{frozen_text}）  "
-        f"接近前低={'是' if structure['near_previous_low'] else '否'}  "
-        f"小时线不破前低={'是' if structure['hourly_holds_low'] else '否'}  "
-        f"连续创新高={structure['consecutive_new_highs']}/{item['consecutive_new_highs']}"
+        f"[{datetime.now().strftime('%H:%M')}] {symbol}  {status_text}  "
+        f"现价 {price_text(current)}  "
+        f"回落 {pct(pullback)}/{pct(item['pullback_threshold'])}  "
+        f"前低 {low_text}  "
+        f"创新高 {structure['consecutive_new_highs']}/{item['consecutive_new_highs']}"
     )
     symbol_state["status"] = status
     return symbol_state, line, signal
 
 
+def signal_lines(signal: dict) -> list[str]:
+    """把一条信号整理成多行文字，控制台和日志共用同一份内容。"""
+    return [
+        f"时间：{signal['time']}",
+        f"标的：{signal['symbol']}",
+        f"当前价格：{price_text(signal['current_price'])}",
+        f"近30日最高价：{price_text(signal['high_30d'])}",
+        f"前低：{price_text(signal['previous_low'])}",
+        f"回落幅度：{pct(signal['pullback'])}（阈值 {pct(signal['threshold'])}）",
+        f"前低接近范围：±{pct(signal['near_low_range'])}",
+        (
+            "连续创新高："
+            f"{signal['consecutive_new_highs']} 次"
+            f"（要求至少 {signal['required_new_highs']} 次）"
+        ),
+        "小时线：未跌破前低",
+    ]
+
+
 def print_signal(signal: dict) -> None:
-    """用固定格式打印一条信号，方便以后接到通知。"""
+    """用明显的分隔线打印一条入场信号。"""
     print()
     print("=" * 60)
-    print("发现信号")
-    print(f"标的：{signal['symbol']}")
-    print(f"当前价格：{price_text(signal['current_price'])}")
-    print(f"近30日最高价：{price_text(signal['high_30d'])}")
-    print(f"回落幅度：{pct(signal['pullback'])}（阈值 {pct(signal['threshold'])}）")
-    print(f"前低：{price_text(signal['previous_low'])}")
-    print(f"前低接近范围：±{pct(signal['near_low_range'])}")
-    print(
-        "连续创新高："
-        f"{signal['consecutive_new_highs']} 次"
-        f"（要求至少 {signal['required_new_highs']} 次）"
-    )
-    print("小时线：未跌破前低")
-    print(f"时间：{now_text()}")
+    print(">>> 入场信号")
+    for line in signal_lines(signal):
+        print(line)
     print("=" * 60)
     print()
+
+
+def append_signal_log(signal: dict, path: Path = SIGNAL_LOG_PATH) -> None:
+    """把完整信号追加写入日志。文件不存在时会自动创建。"""
+    with path.open("a", encoding="utf-8") as f:
+        f.write("=" * 60 + "\n")
+        f.write("入场信号\n")
+        for line in signal_lines(signal):
+            f.write(line + "\n")
+        f.write("=" * 60 + "\n\n")
+
+
+def signal_payload(signal: dict) -> dict:
+    """Webhook 发送的 JSON 内容，字段和日志保持一致。"""
+    return {
+        "time": signal["time"],
+        "symbol": signal["symbol"],
+        "current_price": signal["current_price"],
+        "high_30d": signal["high_30d"],
+        "previous_low": signal["previous_low"],
+        "pullback_pct": round(signal["pullback"] * 100, 4),
+        "threshold_pct": round(signal["threshold"] * 100, 4),
+        "near_low_range_pct": round(signal["near_low_range"] * 100, 4),
+        "consecutive_new_highs": signal["consecutive_new_highs"],
+        "required_new_highs": signal["required_new_highs"],
+        "hourly_holds_low": True,
+    }
+
+
+def send_webhook(webhook_url: str, signal: dict) -> None:
+    """配置了地址时发送通知。没填就直接跳过。"""
+    if not webhook_url:
+        return
+    response = requests.post(webhook_url, json=signal_payload(signal), timeout=15)
+    if response.status_code >= 400:
+        raise RuntimeError(f"HTTP {response.status_code}：{response.text[:200]}")
+
+
+def handle_signal(signal: dict, webhook_url: str) -> None:
+    """信号出现后依次做三件事：打印、写日志、按需发送通知。"""
+    print_signal(signal)
+    try:
+        append_signal_log(signal)
+    except Exception as exc:
+        print(f"[{now_text()}] 写入 signals.log 失败：{exc}")
+
+    if not webhook_url:
+        return
+    try:
+        send_webhook(webhook_url, signal)
+        print(f"[{now_text()}] 已向 webhook 发送 {signal['symbol']} 的信号")
+    except Exception as exc:
+        # 通知失败不影响已经完成的检查和日志。
+        print(f"[{now_text()}] webhook 发送失败：{exc}")
 
 
 def run_once(config: dict) -> None:
@@ -383,7 +458,7 @@ def run_once(config: dict) -> None:
             symbol_state, line, signal = evaluate_symbol(config, item, symbol_state)
             print(line)
             if signal:
-                print_signal(signal)
+                handle_signal(signal, config.get("webhook_url", ""))
         except Exception as exc:
             # 单个标的失败时，不影响其他标的继续检查。
             print(f"[{now_text()}] {symbol} 检查失败：{exc}")

@@ -20,6 +20,10 @@ base_urls:
   futures: https://fapi.binance.com
   spot: https://api.binance.com
 
+# 可选通知地址。留空表示不发送。
+# 填写后，出现入场信号时会向这个地址 POST 一段 JSON。
+webhook_url: ""
+
 # 需要监控的标的。以后加新标的，在 symbols 下面照同样格式再写一组即可
 symbols:
   - symbol: AAPLUSDT
