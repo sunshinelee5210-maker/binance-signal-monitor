@@ -1,0 +1,36 @@
+# 币安信号监控配置
+# 百分比都直接写数字：10 表示 10%，3 表示 3%
+
+# 检查间隔，单位秒。3600 = 每小时一次
+check_interval_seconds: 3600
+
+# 回看多少天，用来计算近 N 日最高价
+lookback_days: 30
+
+# 使用的 K 线周期。本项目按小时线判断
+kline_interval: 1h
+
+# 行情来源：
+# futures = 币安 U 本位合约公开行情，AAPLUSDT、TSLAUSDT 用这个
+# spot    = 币安现货公开行情。苹果、特斯拉现货代码是 AAPLBUSDT、TSLABUSDT
+market: futures
+
+# 公开行情地址，不需要 API Key
+base_urls:
+  futures: https://fapi.binance.com
+  spot: https://api.binance.com
+
+# 需要监控的标的。以后加新标的，在 symbols 下面照同样格式再写一组即可
+symbols:
+  - symbol: AAPLUSDT
+    # 从近 30 日高点回落多少后，进入监测
+    pullback_threshold_pct: 10
+    # 当前价格距离前低多近，算“接近前低”
+    near_low_range_pct: 3
+    # 连续创新高至少几次
+    consecutive_new_highs: 4
+
+  - symbol: TSLAUSDT
+    pullback_threshold_pct: 15
+    near_low_range_pct: 3
+    consecutive_new_highs: 4
