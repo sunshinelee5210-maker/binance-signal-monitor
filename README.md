@@ -169,5 +169,3 @@ webhook_url: ""
 - `README.md`：说明文档
 - `state.json`：运行后自动生成的状态文件
 - `signals.log`：出现入场信号后自动生成的日志文件
-
-本项目使用 Grok Build 辅助开发完成。
